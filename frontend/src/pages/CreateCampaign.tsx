@@ -1,91 +1,54 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { apiRequest } from '../lib/api';
-import {
-  Send,
-  Eye,
-  Smartphone,
-  Monitor,
-  Code,
-  Tag,
-  ShieldAlert,
-  Sliders,
-  Check,
-} from 'lucide-react';
+import { Send, Eye, Code, Tag } from 'lucide-react';
+
+function formatMessage(message: string) {
+  if (/<\/?[a-z][a-z0-9-]*(?:\s[^<>]*|\/)?>/i.test(message)) return { htmlContent: message };
+  const escaped = message.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return { htmlContent: `<p>${escaped.replace(/\r?\n/g, '<br>')}</p>`, plainTextContent: message };
+}
 
 export const CreateCampaign: React.FC = () => {
   const navigate = useNavigate();
   const [lists, setLists] = useState<any[]>([]);
   const [templates, setTemplates] = useState<any[]>([]);
   const [loading, setLoading] = useState(false);
+  const [audienceFile, setAudienceFile] = useState<File | null>(null);
+  const [emailColumn, setEmailColumn] = useState('email');
+  const [consentConfirmed, setConsentConfirmed] = useState(false);
+  const [scanning, setScanning] = useState(false);
+  const [importSummary, setImportSummary] = useState<{
+    listId?: string;
+    addedToListCount: number;
+    invalidEmailCount: number;
+    duplicateCount: number;
+    validRecords: number;
+    errors: { row: number; reason: string }[];
+  } | null>(null);
 
   const [campaign, setCampaign] = useState({
-    name: '',
     subject: '',
-    senderName: '250 Assembly of Technocrats',
-    senderEmail: '250assemblyoftechnocrats@mindrevolutionchallenge.com',
-    replyTo: '',
+    senderName: '',
+    senderEmail: '',
     targetListId: '',
     templateId: '',
-    htmlContent: `<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <style>
-    body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; background: #f8fafc; padding: 20px; }
-    .card { max-width: 600px; margin: 0 auto; background: #ffffff; border-radius: 8px; padding: 32px; box-shadow: 0 2px 4px rgba(0,0,0,0.05); }
-    h2 { color: #0f172a; margin-top: 0; }
-    p { color: #334155; line-height: 1.6; }
-    .btn { display: inline-block; background: #4f46e5; color: #ffffff; padding: 12px 24px; border-radius: 6px; text-decoration: none; font-weight: 600; margin: 20px 0; }
-    .footer { margin-top: 32px; padding-top: 20px; border-top: 1px solid #e2e8f0; font-size: 12px; color: #64748b; text-align: center; }
-  </style>
-</head>
-<body>
-  <div class="card">
-    <h2>Special Update for {{firstName|Friend}}</h2>
-    <p>Hello <strong>{{firstName}}</strong>,</p>
-    <p>We are reaching out from <strong>Bulk Email</strong> regarding your subscription for <strong>{{organisation}}</strong>.</p>
-    <a href="https://example.com" class="btn">View Platform Updates</a>
-    <p>If you have any questions, simply reply to this email.</p>
-    <div class="footer">
-      <p>Sent to {{email}} • {{physicalPostalAddress}}</p>
-      <p><a href="{{unsubscribeUrl}}">Unsubscribe from these emails</a></p>
-    </div>
-  </div>
-</body>
-</html>`,
+    htmlContent: '',
     plainTextContent: '',
-    maxSendingRate: 5.0,
-    bounceThreshold: 5.0,
-    complaintThreshold: 0.1,
-    routingMode: 'PRIORITY',
   });
 
-  const [availableProviders, setAvailableProviders] = useState<any[]>([]);
-  const [manualAllocations, setManualAllocations] = useState<Record<string, number>>({});
-  const [hybridThreshold, setHybridThreshold] = useState<number>(80);
-
-  const [previewMode, setPreviewMode] = useState<'desktop' | 'mobile'>('desktop');
   const [activeTab, setActiveTab] = useState<'editor' | 'preview'>('editor');
 
   useEffect(() => {
     apiRequest('/recipients/lists').then((r) => setLists(r.lists || []));
     apiRequest('/templates').then((r) => setTemplates(r.templates || []));
-    apiRequest('/providers').then((r) => {
-      const provs = (r.providers || []).filter((p: any) => p.isEnabled);
-      setAvailableProviders(provs);
-      if (provs.length > 0) {
-        const initialManual: Record<string, number> = {};
-        const share = Math.round((1.0 / provs.length) * 100) / 100;
-        provs.forEach((p: any) => { initialManual[p.id] = share; });
-        setManualAllocations(initialManual);
-      }
-    });
   }, []);
 
   const handleTemplateSelect = (templateId: string) => {
     const tmpl = templates.find((t) => t.id === templateId);
-    if (tmpl) {
+    if (!templateId) {
+      setCampaign(previous => ({ ...previous, templateId: '', plainTextContent: '' }));
+    } else if (tmpl) {
       setCampaign((prev) => ({
         ...prev,
         templateId,
@@ -103,20 +66,54 @@ export const CreateCampaign: React.FC = () => {
     }));
   };
 
+  const scanAudience = async () => {
+    if (!audienceFile || !consentConfirmed || !emailColumn.trim()) return;
+    setScanning(true);
+    setImportSummary(null);
+    try {
+      const fileBase64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onerror = () => reject(new Error('Could not read the audience file'));
+        reader.onload = () => resolve(String(reader.result).split(',')[1]);
+        reader.readAsDataURL(audienceFile);
+      });
+      const listName = `${campaign.subject.trim() || 'Campaign'} · ${audienceFile.name}`;
+      const { summary } = await apiRequest('/recipients/import', {
+        method: 'POST',
+        body: JSON.stringify({
+          fileBase64,
+          fileName: audienceFile.name,
+          listName,
+          columnMapping: { email: emailColumn.trim() },
+          consentSource: 'Campaign upload with documented consent',
+        }),
+      });
+      setImportSummary(summary);
+      if (summary.listId) {
+        setLists(previous => [...previous, {
+          id: summary.listId, name: listName, recipientCount: summary.addedToListCount,
+        }]);
+        setCampaign(previous => ({ ...previous, targetListId: summary.listId }));
+      }
+    } catch (err: any) {
+      alert(`Could not import audience: ${err.message}`);
+    } finally {
+      setScanning(false);
+    }
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (loading || scanning || !campaign.targetListId || !campaign.htmlContent.trim()) return;
     try {
       setLoading(true);
-      const payload = {
-        ...campaign,
-        providerAllocations: {
-          manual: campaign.routingMode === 'MANUAL' ? manualAllocations : undefined,
-          hybrid: campaign.routingMode === 'HYBRID' ? { primaryThresholdPercent: hybridThreshold } : undefined,
-        },
-      };
-      const res = await apiRequest('/campaigns', {
+      await apiRequest('/campaigns', {
         method: 'POST',
-        body: JSON.stringify(payload),
+        body: JSON.stringify({
+          ...campaign,
+          ...formatMessage(campaign.htmlContent),
+          name: campaign.subject.trim(),
+        }),
       });
       navigate(`/campaigns`);
     } catch (err: any) {
@@ -128,7 +125,7 @@ export const CreateCampaign: React.FC = () => {
 
   // Mock preview rendering
   const renderPreviewHtml = () => {
-    return campaign.htmlContent
+    return formatMessage(campaign.htmlContent).htmlContent
       .replace(/\{\{firstName\}\}/g, 'David')
       .replace(/\{\{lastName\}\}/g, 'Adeyemi')
       .replace(/\{\{organisation\}\}/g, 'TechCorp Global')
@@ -139,54 +136,16 @@ export const CreateCampaign: React.FC = () => {
 
   return (
     <div className="space-y-6 max-w-6xl mx-auto">
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Compose Email Campaign</h1>
-          <p className="text-sm text-slate-500 mt-1">
-            Build responsive, personalized email campaigns with deliverability controls.
-          </p>
-        </div>
-      </div>
+      <h1 className="text-2xl font-bold text-slate-900 tracking-tight">Create campaign</h1>
 
       <form onSubmit={handleSubmit} className="space-y-6">
         {/* Campaign Settings Grid */}
         <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-4">
-          <h3 className="font-bold text-slate-900 text-sm uppercase tracking-wider">Campaign Parameters</h3>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Campaign Name (Internal)</label>
-              <input
-                type="text"
-                value={campaign.name}
-                onChange={(e) => setCampaign({ ...campaign, name: e.target.value })}
-                placeholder="e.g. Q4 Platform Architecture & Delivery Notice"
-                className="w-full text-sm border p-2 rounded-lg"
-                required
-              />
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Target Audience List</label>
-              <select
-                value={campaign.targetListId}
-                onChange={(e) => setCampaign({ ...campaign, targetListId: e.target.value })}
-                className="w-full text-sm border p-2 rounded-lg bg-white"
-              >
-                <option value="">All Registered Subscribers</option>
-                {lists.map((l) => (
-                  <option key={l.id} value={l.id}>
-                    {l.name} ({l.recipientCount} subscribers)
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
           <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Email Subject Line</label>
+              <label htmlFor="campaign-subject" className="block text-xs font-semibold text-slate-700 mb-1">Subject</label>
               <input
+                id="campaign-subject"
                 type="text"
                 value={campaign.subject}
                 onChange={(e) => setCampaign({ ...campaign, subject: e.target.value })}
@@ -197,8 +156,9 @@ export const CreateCampaign: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Sender Name</label>
+              <label htmlFor="campaign-sender-name" className="block text-xs font-semibold text-slate-700 mb-1">Sender name</label>
               <input
+                id="campaign-sender-name"
                 type="text"
                 value={campaign.senderName}
                 onChange={(e) => setCampaign({ ...campaign, senderName: e.target.value })}
@@ -208,8 +168,9 @@ export const CreateCampaign: React.FC = () => {
             </div>
 
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Sender Email</label>
+              <label htmlFor="campaign-sender-email" className="block text-xs font-semibold text-slate-700 mb-1">Sender email</label>
               <input
+                id="campaign-sender-email"
                 type="email"
                 value={campaign.senderEmail}
                 onChange={(e) => setCampaign({ ...campaign, senderEmail: e.target.value })}
@@ -219,221 +180,84 @@ export const CreateCampaign: React.FC = () => {
             </div>
           </div>
 
+          <div>
+            <label htmlFor="campaign-audience" className="block text-xs font-semibold text-slate-700 mb-1">Audience</label>
+            <select
+              id="campaign-audience"
+              value={campaign.targetListId}
+              onChange={(e) => setCampaign({ ...campaign, targetListId: e.target.value })}
+              className="w-full text-sm border p-2 rounded-lg bg-white"
+              required
+            >
+              <option value="">Select a list or upload one below</option>
+              {lists.map((l) => (
+                <option key={l.id} value={l.id}>
+                  {l.name} ({l.recipientCount} subscribers)
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <fieldset disabled={scanning || loading} className="rounded-lg border border-slate-200 p-4 space-y-3">
+            <legend className="px-1 text-sm font-semibold">Import a list for this campaign</legend>
+            <div className="flex flex-wrap items-end gap-3">
+              <label className="text-xs font-semibold text-slate-700">
+                CSV or Excel file
+                <input className="block mt-1" type="file" accept=".csv,.xlsx,.xls"
+                  onChange={event => setAudienceFile(event.target.files?.[0] ?? null)} />
+              </label>
+              <label className="text-xs font-semibold text-slate-700">
+                Email column header
+                <input className="block mt-1 rounded-lg border p-2" value={emailColumn}
+                  onChange={event => setEmailColumn(event.target.value)} />
+              </label>
+              <button type="button" onClick={scanAudience}
+                disabled={!audienceFile || !emailColumn.trim() || !consentConfirmed}
+                className="rounded-lg border px-3 py-2 text-sm font-semibold disabled:opacity-50">
+                {scanning ? 'Scanning…' : 'Scan and import'}
+              </button>
+            </div>
+            <label className="flex items-center gap-2 text-sm">
+              <input type="checkbox" checked={consentConfirmed}
+                onChange={event => setConsentConfirmed(event.target.checked)} />
+              These recipients have consented to receive campaign emails.
+            </label>
+            {importSummary && (
+              <div className="text-sm text-slate-700" role="status">
+                <p>{importSummary.addedToListCount} added, {importSummary.invalidEmailCount} invalid or unverified,
+                  {' '}{importSummary.duplicateCount} duplicate,
+                  {' '}{importSummary.validRecords - importSummary.addedToListCount} ineligible.</p>
+                {importSummary.errors.length > 0 && (
+                  <details className="mt-1">
+                    <summary>Skipped row details (up to 50)</summary>
+                    <ul className="mt-1 list-disc pl-5">
+                      {importSummary.errors.map(({ row, reason }) => (
+                        <li key={row}>Row {row} · {reason}</li>
+                      ))}
+                    </ul>
+                  </details>
+                )}
+              </div>
+            )}
+          </fieldset>
+
           {/* Template Preset Selector */}
           {templates.length > 0 && (
             <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Load from Template Preset</label>
+              <label htmlFor="campaign-template" className="block text-xs font-semibold text-slate-700 mb-1">Template (optional)</label>
               <select
+                id="campaign-template"
                 value={campaign.templateId}
                 onChange={(e) => handleTemplateSelect(e.target.value)}
                 className="w-full text-sm border p-2 rounded-lg bg-white"
               >
-                <option value="">Custom Email (Manual)</option>
+                <option value="">No template</option>
                 {templates.map((t) => (
                   <option key={t.id} value={t.id}>
                     {t.name} ({t.category || 'General'})
                   </option>
                 ))}
               </select>
-            </div>
-          )}
-        </div>
-
-        {/* Deliverability & Safety Configuration */}
-        <div className="bg-slate-900 text-slate-200 p-6 rounded-xl border border-slate-800 shadow-sm space-y-4">
-          <div className="flex items-center space-x-2 text-indigo-400">
-            <Sliders className="w-5 h-5" />
-            <h3 className="font-bold text-white text-sm uppercase tracking-wider">
-              Autonomous Delivery Speed & Safety Circuit Breakers
-            </h3>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-6 text-xs">
-            <div>
-              <div className="flex justify-between mb-1">
-                <span className="font-semibold text-slate-300">Max Sending Rate:</span>
-                <span className="font-bold text-indigo-400">{campaign.maxSendingRate} msg/sec</span>
-              </div>
-              <input
-                type="range"
-                min="1"
-                max="14"
-                step="0.5"
-                value={campaign.maxSendingRate}
-                onChange={(e) => setCampaign({ ...campaign, maxSendingRate: parseFloat(e.target.value) })}
-                className="w-full accent-indigo-500"
-              />
-              <p className="text-[11px] text-slate-400 mt-1">Shared token-bucket limit across all workers.</p>
-            </div>
-
-            <div>
-              <div className="flex justify-between mb-1">
-                <span className="font-semibold text-slate-300">Bounce Circuit Breaker:</span>
-                <span className="font-bold text-amber-400">{campaign.bounceThreshold}%</span>
-              </div>
-              <input
-                type="range"
-                min="1"
-                max="10"
-                step="0.5"
-                value={campaign.bounceThreshold}
-                onChange={(e) => setCampaign({ ...campaign, bounceThreshold: parseFloat(e.target.value) })}
-                className="w-full accent-amber-500"
-              />
-              <p className="text-[11px] text-slate-400 mt-1">Auto-pauses campaign if hard bounces exceed this rate.</p>
-            </div>
-
-            <div>
-              <div className="flex justify-between mb-1">
-                <span className="font-semibold text-slate-300">Complaint Circuit Breaker:</span>
-                <span className="font-bold text-rose-400">{campaign.complaintThreshold}%</span>
-              </div>
-              <input
-                type="range"
-                min="0.05"
-                max="0.5"
-                step="0.01"
-                value={campaign.complaintThreshold}
-                onChange={(e) => setCampaign({ ...campaign, complaintThreshold: parseFloat(e.target.value) })}
-                className="w-full accent-rose-500"
-              />
-              <p className="text-[11px] text-slate-400 mt-1">Stops campaign immediately if spam complaints spike.</p>
-            </div>
-          </div>
-        </div>
-
-        {/* Multi-Provider Intelligent Routing Mode Selector */}
-        <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-4">
-          <div className="flex items-center justify-between">
-            <div>
-              <h3 className="font-semibold text-slate-900 text-sm">Multi-Provider Routing Strategy</h3>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Select how jobs are distributed across connected providers (Amazon SES, Brevo, Mailchimp, Mock).
-              </p>
-            </div>
-            <span className="px-2.5 py-1 bg-indigo-50 text-indigo-700 text-xs font-semibold rounded-md border border-indigo-200">
-              Active Strategy: {campaign.routingMode}
-            </span>
-          </div>
-
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
-            {[
-              {
-                id: 'PRIORITY',
-                title: 'Priority-Based',
-                desc: 'Fill primary provider (SES) first, cascade to Brevo/secondary on limit.',
-              },
-              {
-                id: 'CAPACITY',
-                title: 'Capacity-Based',
-                desc: 'Distribute proportionally based on live remaining daily quotas.',
-              },
-              {
-                id: 'COST',
-                title: 'Cost-Optimized',
-                desc: 'Route to lowest cost-per-thousand healthy provider first.',
-              },
-              {
-                id: 'MANUAL',
-                title: 'Manual Split',
-                desc: 'Fixed percentages configured across designated providers.',
-              },
-              {
-                id: 'HYBRID',
-                title: 'Hybrid Tiered',
-                desc: 'SES until 80% quota threshold, then balance with secondaries.',
-              },
-            ].map((strategy) => (
-              <button
-                key={strategy.id}
-                type="button"
-                onClick={() => setCampaign({ ...campaign, routingMode: strategy.id as any })}
-                className={`p-3.5 rounded-lg border text-left transition-all ${
-                  campaign.routingMode === strategy.id
-                    ? 'border-indigo-600 bg-indigo-50/50 shadow-sm ring-1 ring-indigo-600'
-                    : 'border-slate-200 bg-white hover:border-slate-300 hover:bg-slate-50'
-                }`}
-              >
-                <div className="flex items-center justify-between">
-                  <span className={`text-xs font-bold ${
-                    campaign.routingMode === strategy.id ? 'text-indigo-900' : 'text-slate-800'
-                  }`}>
-                    {strategy.title}
-                  </span>
-                  <div className={`w-3.5 h-3.5 rounded-full border flex items-center justify-center ${
-                    campaign.routingMode === strategy.id
-                      ? 'border-indigo-600 bg-indigo-600'
-                      : 'border-slate-300'
-                  }`}>
-                    {campaign.routingMode === strategy.id && (
-                      <div className="w-1.5 h-1.5 rounded-full bg-white" />
-                    )}
-                  </div>
-                </div>
-                <p className="text-[11px] text-slate-500 mt-1 leading-normal">{strategy.desc}</p>
-              </button>
-            ))}
-          </div>
-
-          {/* Conditional Sub-controls for Manual Split */}
-          {campaign.routingMode === 'MANUAL' && (
-            <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
-              <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-                Manual Allocation Ratios
-              </h4>
-              <p className="text-[11px] text-slate-500">
-                Specify percentage of campaign recipients to assign to each connected provider.
-              </p>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
-                {availableProviders.map((p) => {
-                  const currentVal = Math.round((manualAllocations[p.id] || 0) * 100);
-                  return (
-                    <div key={p.id} className="p-3 bg-white border border-slate-200 rounded-lg">
-                      <div className="flex justify-between text-xs font-semibold mb-1">
-                        <span className="text-slate-800">{p.name} ({p.providerType})</span>
-                        <span className="text-indigo-600 font-bold">{currentVal}%</span>
-                      </div>
-                      <input
-                        type="range"
-                        min="0"
-                        max="100"
-                        step="5"
-                        value={currentVal}
-                        onChange={(e) => {
-                          const val = parseInt(e.target.value, 10) / 100;
-                          setManualAllocations((prev) => ({ ...prev, [p.id]: val }));
-                        }}
-                        className="w-full accent-indigo-600"
-                      />
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Conditional Sub-controls for Hybrid Tiered */}
-          {campaign.routingMode === 'HYBRID' && (
-            <div className="p-4 bg-slate-50 border border-slate-200 rounded-lg space-y-3">
-              <h4 className="text-xs font-bold text-slate-800 uppercase tracking-wider">
-                Hybrid Primary Quota Threshold
-              </h4>
-              <div className="flex justify-between text-xs font-semibold">
-                <span className="text-slate-700">Primary Provider (SES) Cap Before Spilling:</span>
-                <span className="text-indigo-600 font-bold">{hybridThreshold}% of Daily Quota</span>
-              </div>
-              <input
-                type="range"
-                min="20"
-                max="95"
-                step="5"
-                value={hybridThreshold}
-                onChange={(e) => setHybridThreshold(parseInt(e.target.value, 10))}
-                className="w-full accent-indigo-600"
-              />
-              <p className="text-[11px] text-slate-500">
-                Primary provider will process up to {hybridThreshold}% of its daily quota before spillover is dynamically routed to secondary networks.
-              </p>
             </div>
           )}
         </div>
@@ -450,7 +274,7 @@ export const CreateCampaign: React.FC = () => {
                 }`}
               >
                 <Code className="w-3.5 h-3.5" />
-                <span>HTML Editor</span>
+                <span>Message</span>
               </button>
               <button
                 type="button"
@@ -460,30 +284,9 @@ export const CreateCampaign: React.FC = () => {
                 }`}
               >
                 <Eye className="w-3.5 h-3.5" />
-                <span>Live Rendering Preview</span>
+                <span>Preview</span>
               </button>
             </div>
-
-            {activeTab === 'preview' && (
-              <div className="flex items-center space-x-1 bg-slate-200 p-1 rounded-lg">
-                <button
-                  type="button"
-                  onClick={() => setPreviewMode('desktop')}
-                  className={`p-1.5 rounded text-xs ${previewMode === 'desktop' ? 'bg-white shadow text-slate-900' : 'text-slate-600'}`}
-                  title="Desktop Preview"
-                >
-                  <Monitor className="w-4 h-4" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setPreviewMode('mobile')}
-                  className={`p-1.5 rounded text-xs ${previewMode === 'mobile' ? 'bg-white shadow text-slate-900' : 'text-slate-600'}`}
-                  title="Mobile Preview (375px)"
-                >
-                  <Smartphone className="w-4 h-4" />
-                </button>
-              </div>
-            )}
 
             {activeTab === 'editor' && (
               <div className="flex items-center space-x-1.5 flex-wrap">
@@ -508,24 +311,22 @@ export const CreateCampaign: React.FC = () => {
             {activeTab === 'editor' ? (
               <textarea
                 value={campaign.htmlContent}
-                onChange={(e) => setCampaign({ ...campaign, htmlContent: e.target.value })}
-                rows={16}
+                onChange={(e) => setCampaign({ ...campaign, htmlContent: e.target.value, plainTextContent: '' })}
+                aria-label="Email message"
+                placeholder="Write or paste your email message"
+                rows={12}
                 className="w-full font-mono text-xs border border-slate-200 rounded-lg p-4 bg-slate-900 text-slate-100 focus:outline-none focus:ring-2 focus:ring-indigo-500"
                 required
               />
             ) : (
               <div className="flex justify-center bg-slate-100 p-6 rounded-lg min-h-[450px]">
-                <div
-                  className={`bg-white rounded-xl shadow-lg border border-slate-200 overflow-hidden transition-all ${
-                    previewMode === 'mobile' ? 'w-[375px]' : 'w-full max-w-[650px]'
-                  }`}
-                >
-                  <div className="p-3 bg-slate-200 text-slate-600 text-xs border-b flex items-center justify-between">
-                    <span className="truncate">Subject: {campaign.subject || 'Important Platform Update'}</span>
-                    <span className="text-[10px] uppercase font-bold text-slate-400">{previewMode}</span>
+                <div className="w-full max-w-[650px] overflow-hidden rounded-xl border border-slate-200 bg-white shadow-lg">
+                  <div className="truncate border-b bg-slate-100 p-3 text-xs text-slate-600">
+                    {campaign.subject || 'Email preview'}
                   </div>
                   <iframe
                     title="Email Preview"
+                    sandbox=""
                     srcDoc={renderPreviewHtml()}
                     className="w-full h-[500px] border-none"
                   />
@@ -546,11 +347,11 @@ export const CreateCampaign: React.FC = () => {
           </button>
           <button
             type="submit"
-            disabled={loading}
+            disabled={loading || scanning || !campaign.targetListId || !campaign.htmlContent.trim()}
             className="px-6 py-2.5 bg-indigo-600 text-white rounded-lg text-sm font-semibold hover:bg-indigo-700 shadow-md shadow-indigo-500/20 flex items-center space-x-2 disabled:opacity-50"
           >
             <Send className="w-4 h-4" />
-            <span>{loading ? 'Saving Campaign...' : 'Save & Prepare Campaign'}</span>
+            <span>{loading ? 'Saving...' : 'Save campaign'}</span>
           </button>
         </div>
       </form>

@@ -1,14 +1,27 @@
 import { prisma } from '../db/prisma';
-import { getEmailProvider } from '../providers';
 import { CampaignStatus, RecipientStatus } from '@prisma/client';
 
 export class AnalyticsService {
+  static async getDeliveryQuota() {
+    const totals = await prisma.providerAccount.aggregate({
+      where: { isEnabled: true, status: 'ACTIVE', providerType: { not: 'MOCK' } },
+      _sum: { dailyQuota: true, dailyUsed: true, perSecondRateLimit: true },
+      _count: { _all: true },
+    });
+    return {
+      dailyQuota: totals._sum.dailyQuota ?? 0,
+      sentLast24Hours: totals._sum.dailyUsed ?? 0,
+      maxSendRate: totals._sum.perSecondRateLimit ?? 0,
+      isProduction: totals._count._all > 0,
+      sendingEnabled: totals._count._all > 0,
+    };
+  }
+
   /**
    * System-wide overview metrics for Admin Dashboard
    */
   static async getDashboardOverview() {
-    const provider = getEmailProvider();
-    const quota = await provider.getQuota();
+    const quota = await this.getDeliveryQuota();
 
     const [
       totalRecipients,
@@ -96,11 +109,11 @@ export class AnalyticsService {
     const complaintRate = accepted > 0 ? ((complaints / accepted) * 100).toFixed(3) : '0.000';
 
     const totalSystemDailyQuota = providers.reduce(
-      (acc, p) => acc + (p.isEnabled ? p.dailyQuota : 0),
+      (acc, p) => acc + (p.isEnabled && p.providerType !== 'MOCK' ? p.dailyQuota : 0),
       0
     );
     const totalSystemDailyUsed = providers.reduce(
-      (acc, p) => acc + (p.isEnabled ? p.dailyUsed : 0),
+      (acc, p) => acc + (p.isEnabled && p.providerType !== 'MOCK' ? p.dailyUsed : 0),
       0
     );
 
@@ -154,7 +167,7 @@ export class AnalyticsService {
         isProduction: quota.isProduction,
       },
       multiProvider: {
-        providers: providers.map((p) => ({
+        providers: providers.filter(p => p.providerType !== 'MOCK').map((p) => ({
           ...p,
           dailyRemaining: Math.max(0, p.dailyQuota - p.dailyUsed),
         })),

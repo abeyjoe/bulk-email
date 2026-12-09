@@ -3,7 +3,7 @@ import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { config } from './config';
-import { connectDatabase } from './db/prisma';
+import { connectDatabase, prisma } from './db/prisma';
 import { authRouter } from './auth/auth.routes';
 import { recipientRouter } from './recipients/recipient.routes';
 import { campaignRouter } from './campaigns/campaign.routes';
@@ -68,12 +68,16 @@ let embeddedWorker: EmailWorker | null = null;
 
 export async function startServer() {
   await connectDatabase();
+  await prisma.providerAccount.updateMany({
+    where: { providerType: 'MOCK', OR: [{ isEnabled: true }, { isDefault: true }] },
+    data: { isEnabled: false, isDefault: false },
+  });
 
   const server = app.listen(config.port, () => {
     console.log(`[Bulk Email Server] Running on http://localhost:${config.port}`);
     console.log(`[Bulk Email Server] Environment: ${config.env}`);
     console.log(`[Bulk Email Server] Queue Driver: ${config.queue.driver}`);
-    console.log(`[Bulk Email Server] Email Provider: ${config.email.provider}`);
+    console.log('[Bulk Email Server] Email providers are configured in the database.');
   });
 
   // Start background worker in-process for single-container/local environments

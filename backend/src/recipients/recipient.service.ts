@@ -4,9 +4,11 @@ import * as xlsx from 'xlsx';
 import { prisma } from '../db/prisma';
 import { RecipientStatus, Prisma } from '@prisma/client';
 import { SuppressionService } from '../compliance/suppression.service';
+import { emailFormatIssue, MailDomainValidator } from './email-validation';
 
 export interface RecipientInput {
   email: string;
+  sourceRow?: number;
   firstName?: string;
   lastName?: string;
   organisation?: string;
@@ -21,21 +23,17 @@ export interface ImportSummary {
   duplicateCount: number;
   suppressedCount: number;
   importedCount: number;
+  addedToListCount: number;
   listId?: string;
   errors: Array<{ row: number; reason: string }>;
 }
 
 export class RecipientService {
-  private static emailRegex = /^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$/;
-
   /**
    * Validate email format
    */
   static isValidEmail(email: string): boolean {
-    if (!email || typeof email !== 'string') return false;
-    const trimmed = email.trim();
-    if (trimmed.length > 254) return false;
-    return this.emailRegex.test(trimmed);
+    return !emailFormatIssue(email);
   }
 
   /**
@@ -55,6 +53,7 @@ export class RecipientService {
       listId?: string;
       consentSource?: string;
       batchSize?: number;
+      verifyDomains?: boolean;
     } = {}
   ): Promise<ImportSummary> {
     const batchSize = options.batchSize || 1000;
@@ -65,23 +64,37 @@ export class RecipientService {
       duplicateCount: 0,
       suppressedCount: 0,
       importedCount: 0,
+      addedToListCount: 0,
       listId: options.listId,
       errors: [],
     };
 
     const seenEmailsInFile = new Set<string>();
+    const domains = options.verifyDomains ? new MailDomainValidator() : undefined;
     let batch: RecipientInput[] = [];
+
+    const skipInvalid = (row: number, reason: string) => {
+      summary.invalidEmailCount++;
+      if (summary.errors.length < 50) summary.errors.push({ row, reason });
+    };
 
     const processBatch = async (items: RecipientInput[]) => {
       if (items.length === 0) return;
 
-      const emails = items.map((i) => i.email.toLowerCase().trim());
+      if (domains) await domains.check(items.map(item => item.email.split('@')[1]));
+      const verified = items.filter(item => {
+        const issue = domains?.issue(item.email.split('@')[1]);
+        if (issue) skipInvalid(item.sourceRow!, issue);
+        return !issue;
+      });
+      summary.validRecords += verified.length;
+      const emails = verified.map(item => item.email);
 
       // Pre-check suppression
       const suppressedSet = await SuppressionService.getSuppressedEmailSet(emails);
 
       // Prepare records for database insertion
-      const recipientData = items.map((item) => {
+      const recipientData = verified.map((item) => {
         const cleanEmail = item.email.toLowerCase().trim();
         const isSuppressed = suppressedSet.has(cleanEmail);
         if (isSuppressed) {
@@ -101,6 +114,7 @@ export class RecipientService {
       });
 
       // Insert or skip duplicates in recipient table
+      if (!recipientData.length) return;
       const insertResult = await prisma.recipient.createMany({
         data: recipientData,
         skipDuplicates: true,
@@ -111,19 +125,20 @@ export class RecipientService {
       // If a list was specified, attach recipients to list
       if (options.listId) {
         const recipientsInDb = await prisma.recipient.findMany({
-          where: { email: { in: emails } },
-          select: { id: true },
+          where: { email: { in: emails }, status: RecipientStatus.SUBSCRIBED },
+          select: { id: true, email: true },
         });
 
-        const listMembersData = recipientsInDb.map((r) => ({
+        const listMembersData = recipientsInDb.filter(r => !suppressedSet.has(r.email)).map((r) => ({
           listId: options.listId!,
           recipientId: r.id,
         }));
 
-        await prisma.recipientListMember.createMany({
+        const added = await prisma.recipientListMember.createMany({
           data: listMembersData,
           skipDuplicates: true,
         });
+        summary.addedToListCount += added.count;
 
         // Update list total count
         const totalInList = await prisma.recipientListMember.count({
@@ -140,6 +155,7 @@ export class RecipientService {
       const stream = Readable.from(buffer).pipe(
         parse({
           columns: true,
+          bom: true,
           skip_empty_lines: true,
           trim: true,
         })
@@ -151,11 +167,9 @@ export class RecipientService {
         summary.totalRows++;
 
         const emailRaw = row[columnMapping.email];
-        if (!emailRaw || !this.isValidEmail(emailRaw)) {
-          summary.invalidEmailCount++;
-          if (summary.errors.length < 50) {
-            summary.errors.push({ row: rowIdx, reason: `Invalid email address: '${emailRaw || 'MISSING'}'` });
-          }
+        const issue = emailFormatIssue(emailRaw);
+        if (issue) {
+          skipInvalid(rowIdx, issue);
           continue;
         }
 
@@ -165,7 +179,6 @@ export class RecipientService {
           continue;
         }
         seenEmailsInFile.add(email);
-        summary.validRecords++;
 
         // Collect custom fields from unmapped columns
         const customFields: Record<string, any> = {};
@@ -182,6 +195,7 @@ export class RecipientService {
 
         batch.push({
           email,
+          sourceRow: rowIdx,
           firstName: columnMapping.firstName ? row[columnMapping.firstName] : undefined,
           lastName: columnMapping.lastName ? row[columnMapping.lastName] : undefined,
           organisation: columnMapping.organisation ? row[columnMapping.organisation] : undefined,
@@ -210,11 +224,9 @@ export class RecipientService {
         summary.totalRows++;
 
         const emailRaw = row[columnMapping.email];
-        if (!emailRaw || !this.isValidEmail(emailRaw)) {
-          summary.invalidEmailCount++;
-          if (summary.errors.length < 50) {
-            summary.errors.push({ row: rowIdx, reason: `Invalid email address: '${emailRaw || 'MISSING'}'` });
-          }
+        const issue = emailFormatIssue(emailRaw);
+        if (issue) {
+          skipInvalid(rowIdx, issue);
           continue;
         }
 
@@ -224,10 +236,10 @@ export class RecipientService {
           continue;
         }
         seenEmailsInFile.add(email);
-        summary.validRecords++;
 
         batch.push({
           email,
+          sourceRow: rowIdx,
           firstName: columnMapping.firstName ? String(row[columnMapping.firstName] || '') : undefined,
           lastName: columnMapping.lastName ? String(row[columnMapping.lastName] || '') : undefined,
           organisation: columnMapping.organisation ? String(row[columnMapping.organisation] || '') : undefined,

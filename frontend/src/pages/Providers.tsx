@@ -204,6 +204,7 @@ export const Providers: React.FC = () => {
       if (editCreds.smtpHost.trim()) {
         payload.smtpHost = editCreds.smtpHost.trim();
         payload.smtpPort = Number(editCreds.smtpPort) || 587;
+        payload.smtpSecure = payload.smtpPort === 465;
       }
       if (editCreds.smtpUser.trim()) {
         payload.smtpUser = editCreds.smtpUser.trim();
@@ -257,9 +258,8 @@ export const Providers: React.FC = () => {
         return <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-emerald-100 text-emerald-800">Brevo API</span>;
       case 'MAILCHIMP':
         return <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-amber-100 text-amber-800">Mailchimp</span>;
-      case 'MOCK':
       default:
-        return <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-purple-100 text-purple-800">Mock Simulator</span>;
+        return <span className="px-2.5 py-0.5 rounded-full text-xs font-semibold bg-slate-100 text-slate-700">{type}</span>;
     }
   };
 
@@ -771,7 +771,6 @@ export const Providers: React.FC = () => {
                     if (t === 'SES') { defaultQuota = 50000; defaultRate = 14.0; defaultCost = 0.10; }
                     if (t === 'BREVO') { defaultQuota = 40000; defaultRate = 5.0; defaultCost = 0.25; }
                     if (t === 'MAILCHIMP') { defaultQuota = 10000; defaultRate = 4.0; defaultCost = 1.00; }
-                    if (t === 'MOCK') { defaultQuota = 200000; defaultRate = 50.0; defaultCost = 0.00; }
 
                     setNewForm({
                       ...newForm,
@@ -787,7 +786,6 @@ export const Providers: React.FC = () => {
                   <option value="SES">Amazon SES (API-based)</option>
                   <option value="BREVO">Brevo (Sendinblue API v3)</option>
                   <option value="MAILCHIMP">Mailchimp (Marketing & Transactional)</option>
-                  <option value="MOCK">Mock High-Volume Simulator (Local Test)</option>
                 </select>
               </div>
 

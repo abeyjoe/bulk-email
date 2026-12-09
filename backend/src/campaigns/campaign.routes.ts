@@ -4,6 +4,7 @@ import { authMiddleware } from '../auth/auth.middleware';
 import { requireRole } from '../auth/roles.guard';
 import { Role } from '@prisma/client';
 import { prisma } from '../db/prisma';
+import { emailFormatIssue } from '../recipients/email-validation';
 
 export const campaignRouter = Router();
 
@@ -55,17 +56,27 @@ campaignRouter.post('/', requireRole([Role.ADMIN, Role.MANAGER]), async (req, re
 campaignRouter.patch('/:id', requireRole([Role.ADMIN, Role.MANAGER]), async (req, res) => {
   try {
     const id = req.params.id as string;
-    const { name, subject, senderName, senderEmail, replyTo, htmlContent } = req.body;
+    const { name, subject, senderName, senderEmail, replyTo, htmlContent, targetListId } = req.body;
     const data: Record<string, any> = {};
     if (name !== undefined) data.name = String(name).trim();
     if (subject !== undefined) data.subject = String(subject).trim();
     if (senderName !== undefined) data.senderName = String(senderName).trim();
-    if (senderEmail !== undefined) data.senderEmail = String(senderEmail).trim();
+    if (senderEmail !== undefined) {
+      if (emailFormatIssue(senderEmail)) throw new Error('Valid sender email is required');
+      data.senderEmail = senderEmail.trim();
+    }
     if (replyTo !== undefined) data.replyTo = replyTo ? String(replyTo).trim() : null;
     if (htmlContent !== undefined) data.htmlContent = String(htmlContent);
+    if (targetListId !== undefined) {
+      if (typeof targetListId !== 'string' || !targetListId) throw new Error('Select a recipient list');
+      data.targetListId = targetListId;
+    }
 
     const campaign = await prisma.campaign.update({
-      where: { id },
+      where: {
+        id,
+        ...(targetListId === undefined ? {} : { status: { in: ['DRAFT', 'SCHEDULED'] } }),
+      },
       data,
     });
     res.json({ campaign });

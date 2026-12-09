@@ -34,37 +34,29 @@ export class DbQueueService implements IQueueService {
     const lockExpiry = new Date(Date.now() - config.worker.jobLockDurationSeconds * 1000);
     const now = new Date();
 
-    // Use PostgreSQL raw query with FOR UPDATE SKIP LOCKED for high-throughput concurrency
-    // Selects jobs that are PENDING and due, or PROCESSING but lock expired (worker crash recovery)
+    // Claim work in one statement so concurrent workers cannot select the same job.
     const selectedJobs: any[] = await prisma.$queryRaw`
-      SELECT id, "campaignId", "recipientId", email, payload, attempts, "maxAttempts", "idempotencyKey"
-      FROM email_jobs
-      WHERE (
-        (status = 'PENDING' AND "nextRunAt" <= ${now})
-        OR
-        (status = 'PROCESSING' AND "lockedAt" <= ${lockExpiry})
+      WITH due_jobs AS (
+        SELECT job.id
+        FROM email_jobs AS job
+        JOIN campaigns AS campaign ON campaign.id = job."campaignId"
+        WHERE campaign.status = 'RUNNING' AND (
+          (job.status = 'PENDING' AND job."nextRunAt" <= ${now})
+          OR
+          (job.status = 'PROCESSING' AND job."lockedAt" <= ${lockExpiry})
+        )
+        ORDER BY job."nextRunAt" ASC, job.attempts ASC
+        LIMIT ${limit}
+        FOR UPDATE OF job SKIP LOCKED
       )
-      ORDER BY "nextRunAt" ASC, attempts ASC
-      LIMIT ${limit}
-      FOR UPDATE SKIP LOCKED
+      UPDATE email_jobs AS job
+      SET status = 'PROCESSING', "lockedAt" = ${now}, "lockedBy" = ${workerId},
+          attempts = job.attempts + 1, "updatedAt" = ${now}
+      FROM due_jobs
+      WHERE job.id = due_jobs.id
+      RETURNING job.id, job."campaignId", job."recipientId", job.email, job.payload,
+                job.attempts, job."maxAttempts", job."idempotencyKey"
     `;
-
-    if (selectedJobs.length === 0) {
-      return [];
-    }
-
-    const jobIds = selectedJobs.map((j) => j.id);
-
-    // Mark as PROCESSING and lock to this worker
-    await prisma.emailJob.updateMany({
-      where: { id: { in: jobIds } },
-      data: {
-        status: JobStatus.PROCESSING,
-        lockedAt: now,
-        lockedBy: workerId,
-        attempts: { increment: 1 },
-      },
-    });
 
     return selectedJobs.map((j) => ({
       id: j.id,
@@ -72,7 +64,7 @@ export class DbQueueService implements IQueueService {
       recipientId: j.recipientId,
       email: j.email,
       payload: j.payload as any,
-      attempts: j.attempts + 1,
+      attempts: j.attempts,
       maxAttempts: j.maxAttempts,
       idempotencyKey: j.idempotencyKey,
     }));

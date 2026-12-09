@@ -2,6 +2,8 @@ import { EmailWorker } from '../src/worker/email-worker';
 import { getQueueService } from '../src/queue';
 import { prisma } from '../src/db/prisma';
 import { CampaignRecipientStatus } from '@prisma/client';
+import { providerRegistry } from '../src/providers/provider-registry.service';
+import { MockAdapter } from '../src/providers/adapters/mock.adapter';
 
 describe('Safe Provider Failover Circuit in Worker', () => {
   const primaryId = 'failover-p-primary';
@@ -14,6 +16,7 @@ describe('Safe Provider Failover Circuit in Worker', () => {
     await prisma.providerAccount.upsert({
       where: { id: primaryId },
       update: {
+        providerType: 'SMTP',
         isEnabled: true,
         status: 'ACTIVE',
         healthStatus: 'HEALTHY',
@@ -25,7 +28,7 @@ describe('Safe Provider Failover Circuit in Worker', () => {
       create: {
         id: primaryId,
         name: 'Primary Failover Mock',
-        providerType: 'MOCK',
+        providerType: 'SMTP',
         isEnabled: true,
         status: 'ACTIVE',
         healthStatus: 'HEALTHY',
@@ -40,6 +43,7 @@ describe('Safe Provider Failover Circuit in Worker', () => {
     await prisma.providerAccount.upsert({
       where: { id: backupId },
       update: {
+        providerType: 'SMTP',
         isEnabled: true,
         status: 'ACTIVE',
         healthStatus: 'HEALTHY',
@@ -51,7 +55,7 @@ describe('Safe Provider Failover Circuit in Worker', () => {
       create: {
         id: backupId,
         name: 'Backup Failover Mock',
-        providerType: 'MOCK',
+        providerType: 'SMTP',
         isEnabled: true,
         status: 'ACTIVE',
         healthStatus: 'HEALTHY',
@@ -61,6 +65,10 @@ describe('Safe Provider Failover Circuit in Worker', () => {
         perSecondRateLimit: 50.0,
       },
     });
+
+    for (const id of [primaryId, backupId]) {
+      providerRegistry.registerCustom(new MockAdapter({ id, simulatedDelayMs: 0 }));
+    }
 
     // 3. Campaign & Recipient
     const campaign = await prisma.campaign.create({
@@ -94,6 +102,8 @@ describe('Safe Provider Failover Circuit in Worker', () => {
   });
 
   afterAll(async () => {
+    providerRegistry.evict(primaryId);
+    providerRegistry.evict(backupId);
     await prisma.campaignRecipient.deleteMany({ where: { campaignId: testCampaignId } });
     await prisma.emailJob.deleteMany({ where: { campaignId: testCampaignId } });
     await prisma.campaign.delete({ where: { id: testCampaignId } });

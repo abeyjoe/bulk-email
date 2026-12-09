@@ -1,6 +1,5 @@
 import { prisma } from '../db/prisma';
 import { getQueueService } from '../queue';
-import { getEmailProvider } from '../providers';
 import { SuppressionService } from '../compliance/suppression.service';
 import { UnsubscribeService } from '../compliance/unsubscribe.service';
 import { TemplateEngine } from '../templates/template-engine';
@@ -12,6 +11,7 @@ import { quotaManager } from '../quota/quota-manager.service';
 import { CampaignStatus, CampaignRecipientStatus, RecipientStatus } from '@prisma/client';
 import { config } from '../config';
 import crypto from 'crypto';
+import { emailFormatIssue } from '../recipients/email-validation';
 
 export interface CreateCampaignInput {
   name: string;
@@ -39,7 +39,9 @@ export class CampaignService {
     if (!data.name?.trim()) throw new Error('Campaign name is required');
     if (!data.subject?.trim()) throw new Error('Email subject is required');
     if (!data.senderEmail?.trim()) throw new Error('Sender email is required');
+    if (emailFormatIssue(data.senderEmail)) throw new Error('Valid sender email is required');
     if (!data.htmlContent?.trim()) throw new Error('Email HTML content is required');
+    if (!data.targetListId) throw new Error('Select a recipient list for this campaign');
 
     return prisma.campaign.create({
       data: {
@@ -76,22 +78,22 @@ export class CampaignService {
 
     if (!campaign) throw new Error('Campaign not found');
 
-    const recipientFilter: any = campaign.targetListId
+    const recipientFilter = campaign.targetListId
       ? { listMembers: { some: { listId: campaign.targetListId } } }
-      : {};
+      : { id: { in: [] } };
 
-    const [totalInTarget, suppressedCount, unsubscribedCount, bouncedCount] = await Promise.all([
+    const [totalInTarget, suppressedCount, unsubscribedCount, bouncedCount, eligibleCount] = await Promise.all([
       prisma.recipient.count({ where: recipientFilter }),
       prisma.recipient.count({ where: { ...recipientFilter, status: RecipientStatus.SUPPRESSED } }),
       prisma.recipient.count({ where: { ...recipientFilter, status: RecipientStatus.UNSUBSCRIBED } }),
       prisma.recipient.count({ where: { ...recipientFilter, status: RecipientStatus.BOUNCED } }),
+      prisma.recipient.count({ where: { ...recipientFilter, status: RecipientStatus.SUBSCRIBED } }),
     ]);
 
-    const excludedCount = suppressedCount + unsubscribedCount + bouncedCount;
-    const eligibleCount = Math.max(0, totalInTarget - excludedCount);
+    const excludedCount = totalInTarget - eligibleCount;
 
     const providers = await prisma.providerAccount.findMany({
-      where: { isEnabled: true, status: 'ACTIVE' },
+      where: { isEnabled: true, status: 'ACTIVE', providerType: { not: 'MOCK' } },
       select: {
         id: true,
         name: true,
@@ -117,7 +119,7 @@ export class CampaignService {
       campaignName: campaign.name,
       sender: `${campaign.senderName} <${campaign.senderEmail}>`,
       subject: campaign.subject,
-      targetList: campaign.targetList?.name || 'All Registered Recipients',
+      targetList: campaign.targetList?.name || 'No audience selected',
       totalRecipients: totalInTarget,
       eligibleRecipients: eligibleCount,
       excludedRecipients: excludedCount,
@@ -155,19 +157,22 @@ export class CampaignService {
     });
 
     if (!campaign) throw new Error('Campaign not found');
+    if (!campaign.targetListId) throw new Error('Select a recipient list before launching this campaign');
     if (campaign.status === CampaignStatus.RUNNING || campaign.status === CampaignStatus.QUEUING) {
       throw new Error('Campaign is already active or in queue');
     }
+    await providerRegistry.getDefaultProvider();
 
     // Set status to QUEUING
-    await prisma.campaign.update({
-      where: { id: campaignId },
+    const claimed = await prisma.campaign.updateMany({
+      where: { id: campaignId, status: { in: [CampaignStatus.DRAFT, CampaignStatus.SCHEDULED] } },
       data: {
         status: CampaignStatus.QUEUING,
         startedAt: new Date(),
         safetyPausedReason: null,
       },
     });
+    if (!claimed.count) throw new Error('Only a draft or scheduled campaign can be launched');
 
     // Update global rate limiter to match campaign setting
     if (campaign.maxSendingRate) {
@@ -202,11 +207,10 @@ export class CampaignService {
       where: { id: campaignId },
     });
     if (!campaign) return;
+    if (!campaign.targetListId) throw new Error('Campaign recipient list is missing');
 
     const queue = getQueueService();
-    const recipientFilter: any = campaign.targetListId
-      ? { listMembers: { some: { listId: campaign.targetListId } } }
-      : {};
+    const recipientFilter = { listMembers: { some: { listId: campaign.targetListId } } };
 
     const totalInList = await prisma.recipient.count({ where: recipientFilter });
 
@@ -255,13 +259,11 @@ export class CampaignService {
 
       for (const recipient of recipients) {
         const email = recipient.email.toLowerCase().trim();
+        const invalidAddress = emailFormatIssue(email);
 
         // Exclude if suppressed or unsubscribed or bounced
         if (
-          suppressedSet.has(email) ||
-          recipient.status === RecipientStatus.SUPPRESSED ||
-          recipient.status === RecipientStatus.UNSUBSCRIBED ||
-          recipient.status === RecipientStatus.BOUNCED
+          invalidAddress || suppressedSet.has(email) || recipient.status !== RecipientStatus.SUBSCRIBED
         ) {
           excludedCount++;
           campaignRecipientEntries.push({
@@ -269,7 +271,7 @@ export class CampaignService {
             recipientId: recipient.id,
             email,
             status: CampaignRecipientStatus.SUPPRESSED,
-            error: 'Excluded prior to enqueue: on suppression list',
+            error: invalidAddress || 'Recipient is suppressed or ineligible',
           });
           continue;
         }
@@ -320,11 +322,7 @@ export class CampaignService {
           email,
           payload: {
             to: email,
-            from: `${
-              !campaign.senderName || campaign.senderName === 'Bulk Email Operations'
-                ? '250 Assembly of Technocrats'
-                : campaign.senderName
-            } <${campaign.senderEmail}>`,
+            from: `${campaign.senderName} <${campaign.senderEmail}>`,
             replyTo: campaign.replyTo || undefined,
             subject: personalizedSubject,
             html: personalizedHtml,
@@ -360,10 +358,11 @@ export class CampaignService {
     }
 
     // Transition campaign status to RUNNING
-    await prisma.campaign.update({
-      where: { id: campaignId },
+    await prisma.campaign.updateMany({
+      where: { id: campaignId, status: CampaignStatus.QUEUING },
       data: {
-        status: CampaignStatus.RUNNING,
+        status: queuedCount ? CampaignStatus.RUNNING : CampaignStatus.COMPLETED,
+        completedAt: queuedCount ? null : new Date(),
         totalRecipients: totalInList,
         eligibleRecipients: eligibleCount,
         excludedRecipients: excludedCount,
@@ -469,37 +468,17 @@ export class CampaignService {
     const campaign = await prisma.campaign.findUnique({ where: { id: campaignId } });
     if (!campaign) throw new Error('Campaign not found');
 
-    let providerAccount = null;
-
-    // 1. Explicit provider choice if passed
-    if (preferredProviderId) {
-      providerAccount = await prisma.providerAccount.findUnique({
-        where: { id: preferredProviderId },
-      });
-    }
-
-    // 2. Otherwise use campaign assigned provider if set
-    if (!providerAccount && campaign.assignedProviderId) {
-      providerAccount = await prisma.providerAccount.findUnique({
-        where: { id: campaign.assignedProviderId },
-      });
-    }
-
-    // 3. Otherwise find highest priority active LIVE provider (non-mock, e.g. SES or Brevo)
-    if (!providerAccount) {
-      providerAccount = await prisma.providerAccount.findFirst({
-        where: { isEnabled: true, status: 'ACTIVE', providerType: { not: 'MOCK' } },
-        orderBy: { priority: 'asc' },
-      });
-    }
-
-    // 4. Fallback to mock simulator if no live providers enabled
-    if (!providerAccount) {
-      providerAccount = await prisma.providerAccount.findFirst({
-        where: { isEnabled: true, status: 'ACTIVE' },
-        orderBy: { priority: 'asc' },
-      });
-    }
+    const providerId = preferredProviderId || campaign.assignedProviderId;
+    const providerAccount = await prisma.providerAccount.findFirst({
+      where: {
+        id: providerId || undefined,
+        isEnabled: true,
+        status: 'ACTIVE',
+        providerType: { not: 'MOCK' },
+      },
+      orderBy: [{ isDefault: 'desc' }, { priority: 'asc' }],
+    });
+    if (!providerAccount) throw new Error('Select an active email delivery provider under Providers');
 
     const existingRecipient = await prisma.recipient.findFirst({
       where: { email: testEmail.toLowerCase().trim() },
@@ -532,33 +511,21 @@ export class CampaignService {
       text: campaign.plainTextContent ? TemplateEngine.render(campaign.plainTextContent, context) : undefined,
     };
 
-    if (providerAccount) {
-      try {
-        const provider = await providerRegistry.getProvider(providerAccount.id);
-        const result = await provider.send(message);
-        return {
-          ...result,
-          providerName: providerAccount.name,
-          providerType: providerAccount.providerType,
-          isSimulation: providerAccount.providerType === 'MOCK',
-        };
-      } catch (err: any) {
-        return {
-          success: false,
-          error: err.message,
-          providerName: providerAccount.name,
-          providerType: providerAccount.providerType,
-          isSimulation: providerAccount.providerType === 'MOCK',
-        };
-      }
+    const provider = await providerRegistry.getProvider(providerAccount.id);
+    try {
+      const result = await provider.send(message);
+      return {
+        ...result,
+        providerName: providerAccount.name,
+        providerType: providerAccount.providerType,
+      };
+    } catch (err: any) {
+      return {
+        success: false,
+        error: err.message,
+        providerName: providerAccount.name,
+        providerType: providerAccount.providerType,
+      };
     }
-
-    return {
-      success: false,
-      error: 'No email delivery provider is configured yet. Please go to Delivery & Infra (/providers) and click "+ Connect Provider" to add your provider first.',
-      providerName: 'None Configured',
-      providerType: 'NONE',
-      isSimulation: false,
-    };
   }
 }

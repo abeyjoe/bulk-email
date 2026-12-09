@@ -29,6 +29,7 @@ export const Campaigns: React.FC = () => {
   // Edit Campaign Modal
   const [editingCampaign, setEditingCampaign] = useState<any>(null);
   const [editSaving, setEditSaving] = useState(false);
+  const [recipientLists, setRecipientLists] = useState<{ id: string; name: string }[]>([]);
 
   // Test Send Modal
   const [testSendCampaignId, setTestSendCampaignId] = useState<string | null>(null);
@@ -61,6 +62,9 @@ export const Campaigns: React.FC = () => {
   useEffect(() => {
     loadCampaigns();
     loadProviders();
+    apiRequest('/recipients/lists')
+      .then(result => setRecipientLists(result.lists || []))
+      .catch(error => console.error('Failed to load recipient lists', error));
     const interval = setInterval(loadCampaigns, 8000);
     return () => clearInterval(interval);
   }, []);
@@ -133,6 +137,9 @@ export const Campaigns: React.FC = () => {
           senderName: editingCampaign.senderName,
           senderEmail: editingCampaign.senderEmail,
           htmlContent: editingCampaign.htmlContent,
+          targetListId: ['DRAFT', 'SCHEDULED'].includes(editingCampaign.status)
+            ? editingCampaign.targetListId
+            : undefined,
         }),
       });
       setEditingCampaign(null);
@@ -155,7 +162,6 @@ export const Campaigns: React.FC = () => {
           success: boolean;
           providerName?: string;
           providerType?: string;
-          isSimulation?: boolean;
           error?: string;
           messageId?: string;
         };
@@ -168,25 +174,11 @@ export const Campaigns: React.FC = () => {
       });
 
       if (res.result?.success) {
-        if (res.result.isSimulation || res.result.providerType === 'MOCK') {
-          alert(
-            `⚠️ SIMULATION NOTICE:\n\n` +
-            `This test was processed by "${res.result.providerName || 'Mock Simulator'}".\n\n` +
-            `No real email was delivered to your inbox because this provider runs in Simulation Mode.\n\n` +
-            `To receive an actual email in your personal inbox:\n` +
-            `1. Go to "Provider Fleet" in the sidebar.\n` +
-            `2. Configure Brevo or Amazon SES with your live API keys.\n` +
-            `3. Ensure your campaign Sender Email matches your verified domain/sender.`
-          );
-        } else {
-          alert(
-            `✅ REAL EMAIL DELIVERED!\n\n` +
-            `Provider: ${res.result.providerName} (${res.result.providerType})\n` +
-            `Recipient: ${testEmailAddress}\n` +
-            `Message ID: ${res.result.messageId}\n\n` +
-            `Please check your inbox (and spam/promotions folder)!`
-          );
-        }
+        alert(
+          `Test email accepted by ${res.result.providerName} (${res.result.providerType}).\n` +
+          `Recipient: ${testEmailAddress}\n` +
+          `Message ID: ${res.result.messageId}\n\nCheck your inbox and spam folder.`
+        );
         setTestSendCampaignId(null);
         setTestEmailAddress('');
         setTestSendProviderId('');
@@ -254,7 +246,7 @@ export const Campaigns: React.FC = () => {
                       <p className="text-xs text-slate-500 mt-0.5 truncate max-w-xs">{c.subject}</p>
                     </td>
                     <td className="py-3.5 px-4 text-xs text-slate-600">
-                      {c.targetList ? c.targetList.name : 'All Recipients'}
+                      {c.targetList ? c.targetList.name : 'No audience selected'}
                     </td>
                     <td className="py-3.5 px-4">
                       <span
@@ -494,7 +486,7 @@ export const Campaigns: React.FC = () => {
                   <option value="">Automatic (Highest Priority Live Provider)</option>
                   {availableProviders.map((p) => (
                     <option key={p.id} value={p.id}>
-                      {p.name} ({p.providerType}) {p.providerType === 'MOCK' ? '— Simulation only' : ''}
+                      {p.name} ({p.providerType})
                     </option>
                   ))}
                 </select>
@@ -576,6 +568,18 @@ export const Campaigns: React.FC = () => {
                 </div>
               </div>
 
+              {['DRAFT', 'SCHEDULED'].includes(editingCampaign.status) && (
+                <label className="block text-xs font-semibold text-slate-700">
+                  Audience list
+                  <select className="block w-full mt-1 text-sm border p-2.5 rounded-lg"
+                    value={editingCampaign.targetListId || ''}
+                    onChange={e => setEditingCampaign({ ...editingCampaign, targetListId: e.target.value })}
+                    required>
+                    <option value="">Select a recipient list</option>
+                    {recipientLists.map(list => <option key={list.id} value={list.id}>{list.name}</option>)}
+                  </select>
+                </label>
+              )}
               <div>
                 <label className="block text-xs font-semibold text-slate-700 mb-1">HTML Email Content</label>
                 <textarea
