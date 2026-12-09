@@ -1,7 +1,6 @@
 import { Router } from 'express';
 import { AnalyticsService } from './analytics.service';
 import { authMiddleware } from '../auth/auth.middleware';
-import { getEmailProvider } from '../providers';
 
 export const analyticsRouter = Router();
 
@@ -27,8 +26,7 @@ analyticsRouter.get('/campaigns/:id', async (req, res) => {
 
 analyticsRouter.get('/quota', async (req, res) => {
   try {
-    const provider = getEmailProvider();
-    const quota = await provider.getQuota();
+    const quota = await AnalyticsService.getDeliveryQuota();
     res.json({ quota });
   } catch (err: any) {
     res.status(500).json({ error: err.message });

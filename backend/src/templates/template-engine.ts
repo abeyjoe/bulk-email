@@ -23,9 +23,9 @@ export class TemplateEngine {
       email: context.email,
       recipientId: context.recipientId,
       campaignId: context.campaignId || '',
-      firstName: context.firstName || 'Friend',
-      name: context.firstName || 'Friend',
-      Name: context.firstName || 'Friend',
+      firstName: context.firstName || '',
+      name: context.firstName || '',
+      Name: context.firstName || '',
       lastName: context.lastName || '',
       organisation: context.organisation || '',
       organization: context.organisation || '',
@@ -48,7 +48,9 @@ export class TemplateEngine {
       if (val !== undefined && val !== '') {
         return val;
       }
-      return fallback !== undefined ? fallback : '';
+      if (fallback !== undefined) return fallback;
+      const isName = key === 'firstName' || key === 'name' || key === 'Name';
+      return isName && !Object.hasOwn(context.customFields ?? {}, key) ? 'Friend' : '';
     });
   }
 

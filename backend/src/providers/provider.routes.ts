@@ -19,6 +19,7 @@ providerRouter.use(authMiddleware);
 providerRouter.get('/', async (_req: Request, res: Response): Promise<void> => {
   try {
     const providers = await prisma.providerAccount.findMany({
+      where: { providerType: { not: 'MOCK' } },
       orderBy: [{ priority: 'asc' }, { createdAt: 'asc' }],
     });
 
@@ -95,7 +96,7 @@ providerRouter.get('/:id', async (req: Request, res: Response): Promise<void> =>
       where: { id },
     });
 
-    if (!provider) {
+    if (!provider || provider.providerType === 'MOCK') {
       res.status(404).json({ error: 'Provider not found' });
       return;
     }
@@ -153,7 +154,7 @@ providerRouter.post('/', requireRole([Role.ADMIN]), async (req: Request, res: Re
     }
 
     const upperType = providerType.toUpperCase();
-    if (!['SES', 'BREVO', 'MAILCHIMP', 'MOCK', 'SMTP'].includes(upperType)) {
+    if (!['SES', 'BREVO', 'MAILCHIMP', 'SMTP'].includes(upperType)) {
       res.status(400).json({ error: 'Unsupported providerType' });
       return;
     }
@@ -260,7 +261,7 @@ providerRouter.patch('/:id', requireRole([Role.ADMIN]), async (req: Request, res
       where: { id },
     });
 
-    if (!existing) {
+    if (!existing || existing.providerType === 'MOCK') {
       res.status(404).json({ error: 'Provider not found' });
       return;
     }

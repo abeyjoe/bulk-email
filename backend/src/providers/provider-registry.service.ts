@@ -3,7 +3,6 @@ import { SesAdapter } from './adapters/ses.adapter';
 import { BrevoAdapter } from './adapters/brevo.adapter';
 import { MailchimpAdapter } from './adapters/mailchimp.adapter';
 import { SmtpAdapter } from './adapters/smtp.adapter';
-import { MockAdapter } from './adapters/mock.adapter';
 import { prisma } from '../db/prisma';
 import { multiRateLimiter } from '../limiter/multi-rate-limiter.service';
 import { config } from '../config';
@@ -26,6 +25,9 @@ export class ProviderRegistryService {
     if (!account) {
       throw new Error(`Provider account not found with ID: ${providerId}`);
     }
+    if (account.providerType.toUpperCase() === 'MOCK') {
+      throw new Error('Simulator delivery is disabled');
+    }
 
     const provider = this.instantiateAdapter(account);
     this.cache.set(providerId, provider);
@@ -44,6 +46,7 @@ export class ProviderRegistryService {
       where: {
         isEnabled: true,
         status: 'ACTIVE',
+        providerType: { not: 'MOCK' },
       },
       orderBy: {
         priority: 'asc',
@@ -68,21 +71,18 @@ export class ProviderRegistryService {
    */
   public async getDefaultProvider(): Promise<EmailProvider> {
     let account = await prisma.providerAccount.findFirst({
-      where: { isDefault: true, isEnabled: true },
+      where: { isDefault: true, isEnabled: true, status: 'ACTIVE', providerType: { not: 'MOCK' } },
     });
 
     if (!account) {
       account = await prisma.providerAccount.findFirst({
-        where: { isEnabled: true },
+        where: { isEnabled: true, status: 'ACTIVE', providerType: { not: 'MOCK' } },
         orderBy: { priority: 'asc' },
       });
     }
 
     if (!account) {
-      // Fallback in-memory mock if no accounts seeded
-      const fallback = new MockAdapter({ id: 'fallback-mock', name: 'Fallback Simulator' });
-      this.cache.set('fallback-mock', fallback);
-      return fallback;
+      throw new Error('No active email delivery provider is configured');
     }
 
     return this.getProvider(account.id);
@@ -165,16 +165,8 @@ export class ProviderRegistryService {
           costPerThousand: account.costPerThousand,
         });
 
-      case 'MOCK':
       default:
-        return new MockAdapter({
-          id: account.id,
-          name: account.name,
-          dailyQuota: account.dailyQuota,
-          perSecondRateLimit: account.perSecondRateLimit,
-          costPerThousand: account.costPerThousand,
-          simulatedDelayMs: account.isSandbox ? 2 : 5,
-        });
+        throw new Error(`Unsupported delivery provider: ${pType}`);
     }
   }
 }

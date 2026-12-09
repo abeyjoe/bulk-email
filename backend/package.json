@@ -14,6 +14,7 @@
     "db:generate": "prisma generate",
     "db:seed": "tsx prisma/seed.ts",
     "test": "jest --runInBand",
+    "test:200k": "node scripts/run-queue-200k-test.cjs",
     "test:coverage": "jest --coverage --runInBand",
     "preflight:prod": "tsx scripts/production-preflight.ts"
   },

@@ -60,10 +60,12 @@ export class ProviderRouterService {
       isEnabled: true,
       status: 'ACTIVE',
       healthStatus: { not: 'DOWN' },
+      providerType: { not: 'MOCK' },
     };
 
     if (allowedProviderIds && allowedProviderIds.length > 0) {
       whereClause.id = { in: allowedProviderIds };
+      delete whereClause.providerType;
     }
 
     const providers = await prisma.providerAccount.findMany({
@@ -355,6 +357,7 @@ export class ProviderRouterService {
       isEnabled: true,
       status: 'ACTIVE',
       healthStatus: 'HEALTHY',
+      providerType: { not: 'MOCK' },
     };
 
     if (allowedProviderIds && allowedProviderIds.length > 0) {

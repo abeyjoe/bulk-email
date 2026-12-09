@@ -69,8 +69,9 @@ recipientRouter.post('/', requireRole([Role.ADMIN, Role.MANAGER]), async (req, r
 
 // High performance Bulk CSV / XLSX Import
 recipientRouter.post('/import', requireRole([Role.ADMIN, Role.MANAGER]), async (req, res) => {
+  let newListId: string | undefined;
   try {
-    const { fileContent, fileBase64, fileName, columnMapping, listId, consentSource } = req.body;
+    const { fileContent, fileBase64, fileName, columnMapping, listId, listName, consentSource } = req.body;
 
     if (!columnMapping || !columnMapping.email) {
       res.status(400).json({ error: 'columnMapping with at least "email" field is required' });
@@ -78,7 +79,7 @@ recipientRouter.post('/import', requireRole([Role.ADMIN, Role.MANAGER]), async (
     }
 
     let buffer: Buffer;
-    const isXlsx = fileName && (fileName.endsWith('.xlsx') || fileName.endsWith('.xls'));
+    const isXlsx = /\.xlsx?$/i.test(fileName || '');
 
     if (fileBase64) {
       buffer = Buffer.from(fileBase64, 'base64');
@@ -89,18 +90,36 @@ recipientRouter.post('/import', requireRole([Role.ADMIN, Role.MANAGER]), async (
       return;
     }
 
+    if (listName !== undefined) {
+      if (listId || typeof listName !== 'string' || !listName.trim()) {
+        res.status(400).json({ error: 'Supply a name for the new list or an existing list ID' });
+        return;
+      }
+      const list = await prisma.recipientList.create({ data: { name: listName.trim() } });
+      newListId = list.id;
+    }
+
     const summary = await RecipientService.importFromBuffer(
       buffer,
       isXlsx ? 'xlsx' : 'csv',
       columnMapping,
-      { listId, consentSource }
+      { listId: newListId || listId, consentSource, verifyDomains: Boolean(newListId) }
     );
+
+    if (newListId && summary.addedToListCount === 0) {
+      await prisma.recipientList.delete({ where: { id: newListId } });
+      summary.listId = undefined;
+      newListId = undefined;
+    }
 
     res.json({
       success: true,
       summary,
     });
   } catch (err: any) {
+    if (newListId) {
+      await prisma.recipientList.delete({ where: { id: newListId } }).catch(console.error);
+    }
     res.status(500).json({ error: err.message || 'Import processing error' });
   }
 });

@@ -23,7 +23,6 @@ export const config = {
   },
 
   email: {
-    provider: (process.env.EMAIL_PROVIDER || 'simulator') as 'ses' | 'smtp' | 'simulator',
     sourceEmail: process.env.AWS_SES_SOURCE_EMAIL || process.env.SMTP_FROM || 'noreply@bulkemail.cloud',
     configurationSet: process.env.AWS_SES_CONFIGURATION_SET || 'bulk-email-events',
   },

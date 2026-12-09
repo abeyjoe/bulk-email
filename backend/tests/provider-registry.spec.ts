@@ -3,20 +3,43 @@ import { MockAdapter } from '../src/providers/adapters/mock.adapter';
 import { BrevoAdapter } from '../src/providers/adapters/brevo.adapter';
 import { MailchimpAdapter } from '../src/providers/adapters/mailchimp.adapter';
 import { SesAdapter } from '../src/providers/adapters/ses.adapter';
+import { prisma } from '../src/db/prisma';
 
 describe('Provider Registry & Adapters', () => {
-  it('should resolve seeded provider accounts from database', async () => {
-    const sesProvider = await providerRegistry.getProvider('default-ses-account');
-    expect(sesProvider).toBeDefined();
-    expect(sesProvider.type).toBe('SES');
+  it('resolves live adapters for configured provider accounts', async () => {
+    type Account = NonNullable<Awaited<ReturnType<typeof prisma.providerAccount.findUnique>>>;
+    const ids = ['registry-test-ses', 'registry-test-brevo'];
+    const lookup = jest.spyOn(prisma.providerAccount, 'findUnique');
+    lookup
+      .mockResolvedValueOnce({ id: ids[0], providerType: 'SES', perSecondRateLimit: 1 } as Account)
+      .mockResolvedValueOnce({ id: ids[1], providerType: 'BREVO', perSecondRateLimit: 1 } as Account);
+    try {
+      await expect(providerRegistry.getProvider(ids[0])).resolves.toBeInstanceOf(SesAdapter);
+      await expect(providerRegistry.getProvider(ids[1])).resolves.toBeInstanceOf(BrevoAdapter);
+    } finally {
+      lookup.mockRestore();
+      ids.forEach(id => providerRegistry.evict(id));
+    }
+  });
 
-    const brevoProvider = await providerRegistry.getProvider('default-brevo-account');
-    expect(brevoProvider).toBeDefined();
-    expect(brevoProvider.type).toBe('BREVO');
+  it('rejects delivery through a saved simulator account', async () => {
+    const lookup = jest.spyOn(prisma.providerAccount, 'findUnique').mockResolvedValueOnce({
+      providerType: 'MOCK',
+    } as Awaited<ReturnType<typeof prisma.providerAccount.findUnique>>);
+    try {
+      await expect(providerRegistry.getProvider('default-mock-account')).rejects.toThrow('Simulator delivery is disabled');
+    } finally {
+      lookup.mockRestore();
+    }
+  });
 
-    const mockProvider = await providerRegistry.getProvider('default-mock-account');
-    expect(mockProvider).toBeDefined();
-    expect(mockProvider.type).toBe('MOCK');
+  it('fails when no live provider is configured', async () => {
+    const lookup = jest.spyOn(prisma.providerAccount, 'findFirst').mockResolvedValue(null);
+    try {
+      await expect(providerRegistry.getDefaultProvider()).rejects.toThrow('No active email delivery provider');
+    } finally {
+      lookup.mockRestore();
+    }
   });
 
   it('should simulate successful dispatches with MockAdapter', async () => {

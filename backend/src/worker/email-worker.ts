@@ -235,7 +235,6 @@ export class EmailWorker {
           }),
         ]);
 
-        this.checkCampaignCompletion(job.campaignId).catch(() => {});
       } else {
         // Delivery Failed
         if (result.isTransient || result.rateLimited) {
@@ -345,17 +344,17 @@ export class EmailWorker {
     } catch (err: any) {
       console.error(`[Worker ${this.workerId}] Unexpected error processing job ${job.id}:`, err);
       await queue.nack(job, err.message || 'Worker processing exception');
+    } finally {
+      await this.checkCampaignCompletion(job.campaignId).catch((err) => {
+        console.error(`[Worker ${this.workerId}] Could not check campaign completion:`, err);
+      });
     }
   }
 
   private async resolveProvider(job: QueueJob): Promise<EmailProvider> {
     const assignedId = job.payload.assignedProviderId;
     if (assignedId) {
-      try {
-        return await providerRegistry.getProvider(assignedId);
-      } catch (err) {
-        console.warn(`[Worker] Assigned provider ${assignedId} unavailable, falling back to default`);
-      }
+      return providerRegistry.getProvider(assignedId);
     }
 
     return await providerRegistry.getDefaultProvider();
