@@ -136,6 +136,27 @@ campaignRouter.post('/:id/cancel', requireRole([Role.ADMIN, Role.MANAGER]), asyn
   }
 });
 
+campaignRouter.delete('/:id', requireRole([Role.ADMIN, Role.MANAGER]), async (req, res) => {
+  try {
+    const result = await CampaignService.deleteCampaign(req.params.id as string);
+    switch (result) {
+      case 'deleted':
+        res.sendStatus(204);
+        return;
+      case 'missing':
+        res.status(404).json({ error: 'Campaign not found' });
+        return;
+      case 'unsupported':
+        res.status(409).json({ error: 'Deleting a campaign and its jobs requires the PostgreSQL queue. The shared SQS queue cannot be purged by campaign.' });
+        return;
+      case 'active':
+        res.status(409).json({ error: 'Pause the campaign and wait for in-flight jobs to finish before deleting it.' });
+    }
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
 // Send test email
 campaignRouter.post('/:id/test-send', requireRole([Role.ADMIN, Role.MANAGER]), async (req, res) => {
   try {

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { apiRequest } from '../lib/api';
+import { useAuth } from '../context/AuthContext';
 import {
   Mail,
   Plus,
@@ -15,11 +16,14 @@ import {
   Clock,
   BarChart2,
   Edit3,
+  Trash2,
 } from 'lucide-react';
 
 export const Campaigns: React.FC = () => {
+  const { user } = useAuth();
   const [campaigns, setCampaigns] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [deletingId, setDeletingId] = useState<string | null>(null);
 
   // Preflight Review Modal
   const [preflightData, setPreflightData] = useState<any>(null);
@@ -121,6 +125,20 @@ export const Campaigns: React.FC = () => {
       loadCampaigns();
     } catch (err: any) {
       alert(err.message);
+    }
+  };
+
+  const handleDelete = async (id: string, name: string) => {
+    if (deletingId || !window.confirm(`Permanently delete "${name}" and all its queue jobs? This cannot be undone.`)) return;
+    setDeletingId(id);
+    try {
+      await apiRequest(`/campaigns/${id}`, { method: 'DELETE' });
+      setCampaigns(previous => previous.filter(campaign => campaign.id !== id));
+      await loadCampaigns();
+    } catch (err: any) {
+      alert(err.message);
+    } finally {
+      setDeletingId(null);
     }
   };
 
@@ -343,6 +361,18 @@ export const Campaigns: React.FC = () => {
                             title="Cancel Campaign"
                           >
                             <XCircle className="w-4 h-4" />
+                          </button>
+                        )}
+                        {(user?.role === 'ADMIN' || user?.role === 'MANAGER') && (
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(c.id, c.name)}
+                            disabled={!!deletingId || c.status === 'RUNNING' || c.status === 'QUEUING'}
+                            className="p-1.5 text-rose-600 hover:bg-rose-50 rounded disabled:opacity-40"
+                            aria-label={deletingId === c.id ? 'Deleting campaign' : 'Delete campaign and queue'}
+                            title={c.status === 'RUNNING' || c.status === 'QUEUING' ? 'Pause the campaign before deleting' : 'Delete campaign and queue'}
+                          >
+                            <Trash2 className="w-4 h-4" />
                           </button>
                         )}
                       </div>

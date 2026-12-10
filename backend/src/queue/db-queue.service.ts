@@ -133,7 +133,7 @@ export class DbQueueService implements IQueueService {
 
   async purge(campaignId: string): Promise<number> {
     const result = await prisma.emailJob.deleteMany({
-      where: { campaignId, status: { in: [JobStatus.PENDING, JobStatus.PROCESSING] } },
+      where: { campaignId, status: JobStatus.PENDING },
     });
     return result.count;
   }
