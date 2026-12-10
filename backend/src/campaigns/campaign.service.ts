@@ -8,7 +8,7 @@ import { multiRateLimiter } from '../limiter/multi-rate-limiter.service';
 import { providerRouter, RoutingStrategy } from '../routing/provider-router.service';
 import { providerRegistry } from '../providers/provider-registry.service';
 import { quotaManager } from '../quota/quota-manager.service';
-import { CampaignStatus, CampaignRecipientStatus, RecipientStatus } from '@prisma/client';
+import { CampaignStatus, CampaignRecipientStatus, JobStatus, RecipientStatus } from '@prisma/client';
 import { config } from '../config';
 import crypto from 'crypto';
 import { emailFormatIssue } from '../recipients/email-validation';
@@ -448,17 +448,37 @@ export class CampaignService {
    * Cancel an active or paused campaign (purges pending jobs)
    */
   static async cancelCampaign(campaignId: string) {
-    const queue = getQueueService();
-    await queue.purge?.(campaignId);
-
-    return prisma.campaign.update({
-      where: { id: campaignId },
+    const campaign = await prisma.campaign.update({
+      where: { id: campaignId, status: { not: CampaignStatus.QUEUING } },
       data: {
         status: CampaignStatus.CANCELLED,
         completedAt: new Date(),
         safetyPausedReason: 'Campaign cancelled by administrator',
       },
     });
+    await getQueueService().purge?.(campaignId);
+    return campaign;
+  }
+
+  static async deleteCampaign(campaignId: string) {
+    if (config.queue.driver === 'sqs' && config.queue.sqsQueueUrl) return 'unsupported';
+
+    const lockExpiry = new Date(Date.now() - config.worker.jobLockDurationSeconds * 1000);
+    // The campaign foreign key cascades to every job status in a single delete.
+    const deleted = await prisma.campaign.deleteMany({
+      where: {
+        id: campaignId,
+        status: { notIn: [CampaignStatus.RUNNING, CampaignStatus.QUEUING] },
+        emailJobs: { none: { status: JobStatus.PROCESSING, lockedAt: { gt: lockExpiry } } },
+      },
+    });
+    if (deleted.count) return 'deleted';
+
+    const campaign = await prisma.campaign.findUnique({
+      where: { id: campaignId },
+      select: { id: true },
+    });
+    return campaign ? 'active' : 'missing';
   }
 
   /**

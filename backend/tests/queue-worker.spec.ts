@@ -2,7 +2,8 @@ import { DbQueueService } from '../src/queue/db-queue.service';
 import { EmailWorker } from '../src/worker/email-worker';
 import { prisma } from '../src/db/prisma';
 import { SuppressionService } from '../src/compliance/suppression.service';
-import { SuppressionReason, CampaignStatus } from '@prisma/client';
+import { SuppressionReason, CampaignStatus, JobStatus } from '@prisma/client';
+import { CampaignService } from '../src/campaigns/campaign.service';
 
 describe('Queue & Asynchronous Worker Engine', () => {
   let testCampaignId: string;
@@ -93,5 +94,53 @@ describe('Queue & Asynchronous Worker Engine', () => {
     const set = await SuppressionService.getSuppressedEmailSet([suppressedEmail, 'unsuppressed@example.com']);
     expect(set.has(suppressedEmail)).toBe(true);
     expect(set.has('unsuppressed@example.com')).toBe(false);
+  });
+
+  it('deletes every job for an inactive campaign while preserving other campaigns and recipients', async () => {
+    const campaign = await prisma.campaign.create({
+      data: {
+        name: 'Delete campaign test',
+        subject: 'Test subject',
+        senderName: 'Test',
+        senderEmail: 'sender@example.com',
+        htmlContent: '<p>Test</p>',
+        status: CampaignStatus.RUNNING,
+      },
+    });
+    try {
+      const queue = new DbQueueService();
+      const jobs = Object.values(JobStatus).map(status => ({
+        campaignId: campaign.id,
+        recipientId: testRecipientId,
+        email: 'delete-test@example.com',
+        payload: { to: 'delete-test@example.com', from: 'sender@example.com', subject: 'Test', html: '<p>Test</p>' },
+        idempotencyKey: `${campaign.id}:${status}`,
+      }));
+      await queue.enqueueBatch(jobs);
+      for (const status of Object.values(JobStatus)) {
+        await prisma.emailJob.update({
+          where: { idempotencyKey: `${campaign.id}:${status}` },
+          data: { status, lockedAt: status === JobStatus.PROCESSING ? new Date() : null },
+        });
+      }
+
+      expect(await CampaignService.deleteCampaign(campaign.id)).toBe('active');
+      await CampaignService.pauseCampaign(campaign.id);
+      expect(await CampaignService.deleteCampaign(campaign.id)).toBe('active');
+      expect(await prisma.emailJob.count({ where: { campaignId: campaign.id } })).toBe(jobs.length);
+
+      await prisma.emailJob.update({
+        where: { idempotencyKey: `${campaign.id}:PROCESSING` },
+        data: { lockedAt: new Date(0) },
+      });
+      const otherJobs = await queue.getStats(testCampaignId);
+      expect(await CampaignService.deleteCampaign(campaign.id)).toBe('deleted');
+      expect(await CampaignService.deleteCampaign(campaign.id)).toBe('missing');
+      expect(await prisma.emailJob.count({ where: { campaignId: campaign.id } })).toBe(0);
+      expect(await queue.getStats(testCampaignId)).toEqual(otherJobs);
+      expect(await prisma.recipient.findUnique({ where: { id: testRecipientId } })).not.toBeNull();
+    } finally {
+      await prisma.campaign.deleteMany({ where: { id: campaign.id } });
+    }
   });
 });
