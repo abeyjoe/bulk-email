@@ -1,6 +1,8 @@
 import { Router, Response } from 'express';
 import { AuthService } from './auth.service';
 import { authMiddleware, AuthenticatedRequest } from './auth.middleware';
+import { requireRole } from './roles.guard';
+import { Role } from '@prisma/client';
 
 export const authRouter = Router();
 
@@ -18,7 +20,7 @@ authRouter.post('/login', async (req, res) => {
   }
 });
 
-authRouter.post('/register', async (req, res) => {
+authRouter.post('/register', authMiddleware, requireRole([Role.ADMIN]), async (req, res) => {
   try {
     const { email, password, name, role } = req.body;
     if (!email || !password || !name) {

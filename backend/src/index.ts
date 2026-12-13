@@ -1,4 +1,5 @@
 import express from 'express';
+import path from 'node:path';
 import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
@@ -16,6 +17,9 @@ import { providerRouter } from './providers/provider.routes';
 import { EmailWorker } from './worker/email-worker';
 
 export const app = express();
+if (process.env.TRUST_PROXY_HOPS) {
+  app.set('trust proxy', Number(process.env.TRUST_PROXY_HOPS));
+}
 
 // Security Middleware
 app.use(helmet({
@@ -55,6 +59,16 @@ app.use('/api/v1/system', systemRouter);
 app.use('/api/v1/providers', providerRouter);
 app.use('/api/providers', providerRouter);
 
+if (process.env.WEB_DIST_DIR) {
+  const webRoot = path.resolve(process.env.WEB_DIST_DIR);
+  app.use('/api', (_req, res) => res.status(404).json({ error: 'API route not found' }));
+  app.use(express.static(webRoot));
+  app.get('*', (req, res, next) => {
+    if (path.extname(req.path) || !req.accepts('html')) return next();
+    res.sendFile(path.join(webRoot, 'index.html'));
+  });
+}
+
 // Global Error Handler
 app.use((err: any, req: express.Request, res: express.Response, next: express.NextFunction) => {
   console.error('[API Error]:', err);
@@ -67,6 +81,14 @@ app.use((err: any, req: express.Request, res: express.Response, next: express.Ne
 let embeddedWorker: EmailWorker | null = null;
 
 export async function startServer() {
+  if (process.env.WEB_DIST_DIR && config.env === 'production') {
+    if (!process.env.JWT_SECRET || process.env.JWT_SECRET.length < 32) {
+      throw new Error('Set JWT_SECRET to a random secret of at least 32 characters.');
+    }
+    if (!process.env.FRONTEND_URL || !/^https:\/\/[^/]+$/.test(process.env.FRONTEND_URL)) {
+      throw new Error('Set FRONTEND_URL to the public HTTPS origin without a trailing slash.');
+    }
+  }
   await connectDatabase();
   await prisma.providerAccount.updateMany({
     where: { providerType: 'MOCK', OR: [{ isEnabled: true }, { isDefault: true }] },
