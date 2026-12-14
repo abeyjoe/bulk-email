@@ -33,6 +33,7 @@ export const Dashboard: React.FC = () => {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
+  const [deliveredOnly, setDeliveredOnly] = useState(false);
   const fetchOverview = async () => {
     try {
       setLoading(true);
@@ -71,6 +72,7 @@ export const Dashboard: React.FC = () => {
 
   const { recipients, campaigns, emails, rates, providerQuota, multiProvider, recentEvents, recentCampaigns } = data || {};
 
+  const events = deliveredOnly ? data?.recentDeliveries : recentEvents;
   const funnelChartData = [
     { name: 'Queued', value: emails?.queued || 0, color: '#94a3b8' },
     { name: 'Accepted', value: emails?.accepted || 0, color: '#3b82f6' },
@@ -186,7 +188,7 @@ export const Dashboard: React.FC = () => {
           </div>
           <p className="text-2xl font-bold text-emerald-600 mt-3">{emails?.delivered?.toLocaleString()}</p>
           <div className="flex items-center space-x-2 mt-2 text-xs text-slate-500">
-            <span>Accepted by SES: <strong className="text-slate-700">{emails?.accepted?.toLocaleString()}</strong></span>
+            <span>Accepted by providers: <strong className="text-slate-700">{emails?.accepted?.toLocaleString()}</strong></span>
           </div>
         </div>
 
@@ -386,10 +388,16 @@ export const Dashboard: React.FC = () => {
 
         {/* Live Delivery Events Feed */}
         <div className="bg-white p-6 rounded-xl border border-slate-200 shadow-sm">
-          <h3 className="font-bold text-slate-900 text-base mb-4">Live Provider Events</h3>
+          <div className="flex items-center justify-between gap-2 mb-4">
+            <h3 className="font-bold text-slate-900">{deliveredOnly ? 'Latest 10 deliveries' : 'Live Provider Events'}</h3>
+            <label className="text-xs text-slate-600 flex items-center gap-2">
+              <input type="checkbox" checked={deliveredOnly} onChange={e => setDeliveredOnly(e.target.checked)} />
+              Delivered only
+            </label>
+          </div>
           <div className="space-y-3 max-h-80 overflow-y-auto pr-1">
-            {recentEvents && recentEvents.length > 0 ? (
-              recentEvents.map((evt: any) => (
+            {events && events.length > 0 ? (
+              events.map((evt: any) => (
                 <div key={evt.id} className="flex items-center justify-between text-xs p-2.5 rounded-lg bg-slate-50 border border-slate-100">
                   <div className="flex items-center space-x-2">
                     <span
@@ -405,16 +413,16 @@ export const Dashboard: React.FC = () => {
                           : 'bg-slate-400'
                       }`}
                     ></span>
-                    <span className="font-medium text-slate-700">{evt.email}</span>
+                    <span className="font-medium text-slate-700">{evt.email}<small className="block">{evt.campaign?.name}</small></span>
                   </div>
                   <div className="flex items-center space-x-2">
                     <span className="font-semibold text-slate-600 uppercase text-[10px]">{evt.eventType}</span>
-                    <span className="text-slate-400">{new Date(evt.occurredAt).toLocaleTimeString()}</span>
+                    <span className="text-slate-400">{new Date(evt.occurredAt).toLocaleString()}</span>
                   </div>
                 </div>
               ))
             ) : (
-              <p className="text-xs text-slate-400 py-4 text-center">No delivery events recorded yet.</p>
+              <p className="text-xs text-slate-400 py-4 text-center">{deliveredOnly ? 'No confirmed deliveries recorded yet.' : 'No delivery events recorded yet.'}</p>
             )}
           </div>
         </div>

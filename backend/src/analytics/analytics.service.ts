@@ -35,6 +35,7 @@ export class AnalyticsService {
       completedCampaigns,
       pausedCampaigns,
       aggregateStats,
+      recentDeliveries,
       recentEvents,
       recentCampaigns,
       providers,
@@ -60,6 +61,12 @@ export class AnalyticsService {
           complaintCount: true,
           unsubscribedCount: true,
         },
+      }),
+      prisma.emailDeliveryEvent.findMany({
+        where: { eventType: 'DELIVERED' },
+        take: 10,
+        orderBy: { occurredAt: 'desc' },
+        select: { id: true, email: true, occurredAt: true, eventType: true, campaign: { select: { name: true } } },
       }),
       prisma.emailDeliveryEvent.findMany({
         take: 10,
@@ -104,7 +111,7 @@ export class AnalyticsService {
     const bounced = aggregateStats._sum.bouncedCount || 0;
     const complaints = aggregateStats._sum.complaintCount || 0;
 
-    const deliveryRate = accepted > 0 ? ((delivered / accepted) * 100).toFixed(1) : '100.0';
+    const deliveryRate = accepted > 0 ? ((delivered / accepted) * 100).toFixed(1) : '0.0';
     const bounceRate = accepted > 0 ? ((bounced / accepted) * 100).toFixed(2) : '0.00';
     const complaintRate = accepted > 0 ? ((complaints / accepted) * 100).toFixed(3) : '0.000';
 
@@ -176,6 +183,7 @@ export class AnalyticsService {
         totalDailyRemaining: Math.max(0, totalSystemDailyQuota - totalSystemDailyUsed),
         providerShare,
       },
+      recentDeliveries,
       recentEvents,
       recentCampaigns,
     };

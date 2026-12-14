@@ -1,0 +1,16 @@
+[Unit]
+Description=Import Postfix SMTP deliveries into the campaign dashboard
+After=network-online.target postgresql.service
+
+[Service]
+User=bulkemail
+SupplementaryGroups=systemd-journal
+WorkingDirectory=/home/bulkemail/bulk-email/backend
+Environment=NODE_ENV=production
+ExecStart=/bin/bash -o pipefail -c 'journalctl --no-pager --since "7 days ago" --follow --no-tail -o short-iso-precise -t postfix/cleanup -t postfix/smtp -t postfix/qmgr | /home/bulkemail/.nvm/versions/node/v26.15.0/bin/node scripts/import-postfix.cjs'
+Restart=always
+RestartSec=30
+NoNewPrivileges=true
+
+[Install]
+WantedBy=multi-user.target
